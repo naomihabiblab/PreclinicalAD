@@ -5,10 +5,33 @@ Model training and evaluation functions.
 import numpy as np
 import pandas as pd
 from sklearn.ensemble import RandomForestClassifier
+from sklearn.model_selection import train_test_split
 from catboost import CatBoostClassifier
 from tabpfn import TabPFNClassifier
 from sklearn.utils.class_weight import compute_class_weight
 from utils import evaluate_metrics
+
+
+def fit_catboost_with_early_stopping(model, X_train, y_train, eval_set=None, val_size=0.15):
+    """Fit CatBoostClassifier, carving out an internal validation split if
+    early_stopping_rounds is configured and no explicit eval_set is provided.
+    """
+    y_arr = np.array(y_train).flatten()
+    if eval_set is not None:
+        model.fit(X_train, y_arr, eval_set=eval_set, use_best_model=True, verbose=False)
+        return model
+
+    early_stopping = model.get_params().get('early_stopping_rounds')
+    if early_stopping is not None:
+        seed = model.get_params().get('random_state', 42)
+        X_tr, X_es, y_tr, y_es = train_test_split(
+            X_train, y_arr, test_size=val_size, random_state=seed, stratify=y_arr
+        )
+        model.fit(X_tr, y_tr, eval_set=(X_es, y_es), use_best_model=True, verbose=False)
+        return model
+
+    model.fit(X_train, y_arr, verbose=False)
+    return model
 
 
 def compute_class_weights(y):
@@ -52,10 +75,6 @@ def train_and_evaluate_model(model, X_train, X_test, y_train, y_test, eval_set=N
         Test labels
     eval_set : tuple, optional
         (X_val, y_val) for early stopping
-    use_gpu : bool, optional
-        Whether to use GPU when re-initializing TabFM/TabPFN after CUDA errors
-    use_tabfm_ensemble : bool, optional
-        Whether to use TabFM ensemble preset when re-initializing TabFM
         
     Returns:
     --------
@@ -80,23 +99,12 @@ def train_and_evaluate_model(model, X_train, X_test, y_train, y_test, eval_set=N
         model.set_params(class_weight=class_weights)
         model.fit(X_train, np.array(y_train).flatten())
     elif isinstance(model, CatBoostClassifier):
-        # CatBoost supports early stopping with eval_set
-        if eval_set:
-            model.fit(
-                X_train, np.array(y_train).flatten(),
-                eval_set=eval_set,
-                verbose=False
-            )
-        else:
-            model.fit(
-                X_train, np.array(y_train).flatten(),
-                verbose=False
-            )
+        fit_catboost_with_early_stopping(model, X_train, y_train, eval_set=eval_set)
     else:
         # For other models (TabPFN, etc.)
         model.fit(X_train, np.array(y_train).flatten())
 
-    # Predictions with error handling for GPU-backed foundation models
+    # Predictions with error handling for TabPFN
     try:
         y_train_pred = model.predict(X_train)
         y_test_pred = model.predict(X_test)

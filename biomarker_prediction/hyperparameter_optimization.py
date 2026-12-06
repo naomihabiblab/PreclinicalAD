@@ -54,7 +54,8 @@ def objective_rf(trial, X_train, y_train, X_val, y_val):
     return f1
 
 
-def objective_catboost(trial, X_train, y_train, X_val, y_val, class_weights, use_gpu):
+def objective_catboost(trial, X_train, y_train, X_val, y_val, class_weights, use_gpu,
+                       eval_metric='F1'):
     """Objective function for CatBoost hyperparameter optimization.
     
     Parameters:
@@ -73,27 +74,31 @@ def objective_catboost(trial, X_train, y_train, X_val, y_val, class_weights, use
         Class weights for balancing
     use_gpu : bool
         Whether to use GPU (not used in HPO, always CPU)
+    eval_metric : str, default='F1'
+        Metric to optimize ('F1' or 'BalancedAccuracy')
         
     Returns:
     --------
     float
-        F1 score on validation set
+        Validation score (F1 or Balanced Accuracy)
     """
     params = {
-        'depth': trial.suggest_int('depth', 3, 10),
-        'learning_rate': trial.suggest_float('learning_rate', 0.01, 0.2),
-        'iterations': trial.suggest_int('iterations', 100, 500),
-        'l2_leaf_reg': trial.suggest_float('l2_leaf_reg', 0.01, 0.2),
+        'depth': trial.suggest_int('depth', 2, 6),
+        'learning_rate': trial.suggest_float('learning_rate', 0.01, 0.15, log=True),
+        'iterations': trial.suggest_int('iterations', 50, 400),
+        'l2_leaf_reg': trial.suggest_float('l2_leaf_reg', 1.0, 20.0, log=True),
+        'min_data_in_leaf': trial.suggest_int('min_data_in_leaf', 5, 30),
+        'random_strength': trial.suggest_float('random_strength', 0.5, 5.0),
     }
     
     cb = CatBoostClassifier(
         random_state=42,
         verbose=0,
         thread_count=-1,
-        eval_metric='F1',
+        eval_metric=eval_metric,
         class_weights=class_weights,
         allow_writing_files=False,
-        early_stopping_rounds=10,
+        early_stopping_rounds=20,
         task_type='CPU',  # Use CPU for HPO to avoid CUDA errors
         **params
     )
@@ -101,16 +106,18 @@ def objective_catboost(trial, X_train, y_train, X_val, y_val, class_weights, use
     cb.fit(
         X_train, np.array(y_train).flatten(),
         eval_set=(X_val, np.array(y_val).flatten()),
+        use_best_model=True,
         verbose=False
     )
     
-    # Store the best iteration
+    # Store the best iteration so final refit does not overshoot early stopping
     if cb.best_iteration_ is not None:
-        trial.set_user_attr("best_iteration", cb.best_iteration_)
+        trial.set_user_attr("best_iteration", int(cb.best_iteration_))
 
     y_pred = cb.predict(X_val)
-    f1 = metrics.f1_score(y_val, y_pred)
-    return f1
+    if eval_metric == 'BalancedAccuracy':
+        return metrics.balanced_accuracy_score(y_val, y_pred)
+    return metrics.f1_score(y_val, y_pred)
 
 
 def optimize_random_forest(X_train, y_train, X_val, y_val, n_trials=10):
@@ -143,7 +150,8 @@ def optimize_random_forest(X_train, y_train, X_val, y_val, n_trials=10):
     return study.best_params, study.best_value
 
 
-def optimize_catboost(X_train, y_train, X_val, y_val, class_weights, use_gpu, n_trials=10):
+def optimize_catboost(X_train, y_train, X_val, y_val, class_weights, use_gpu,
+                      n_trials=10, eval_metric='F1'):
     """Optimize CatBoost hyperparameters.
     
     Parameters:
@@ -162,17 +170,26 @@ def optimize_catboost(X_train, y_train, X_val, y_val, class_weights, use_gpu, n_
         Whether to use GPU (not used in HPO)
     n_trials : int, default=10
         Number of Optuna trials
+    eval_metric : str, default='F1'
+        Metric to optimize ('F1' or 'BalancedAccuracy')
         
     Returns:
     --------
-    dict
-        Best hyperparameters
+    tuple
+        (best_params, best_value) with iterations capped to best_iteration + 1
     """
     sampler = optuna.samplers.TPESampler(seed=RANDOM_STATE)
     study = optuna.create_study(direction='maximize', sampler=sampler)
     study.optimize(
-        lambda trial: objective_catboost(trial, X_train, y_train, X_val, y_val, class_weights, use_gpu),
+        lambda trial: objective_catboost(
+            trial, X_train, y_train, X_val, y_val, class_weights, use_gpu,
+            eval_metric=eval_metric
+        ),
         n_trials=n_trials
     )
-    return study.best_params, study.best_value
+    best_params = dict(study.best_params)
+    best_iter = study.best_trial.user_attrs.get("best_iteration")
+    if best_iter is not None:
+        best_params['iterations'] = max(10, int(best_iter) + 1)
+    return best_params, study.best_value
 

@@ -8,7 +8,7 @@ class BaselineClassifier(BaseEstimator, ClassifierMixin):
     A baseline classifier that predicts based on MOCA score threshold.
     
     This classifier doesn't require training and simply uses the MOCA score
-    to determine if a subject has MCI (score <= MCI_THR) or not.
+    to determine if a subject has MCI (score < MCI_THR) or not.
     
     Parameters:
     -----------
@@ -110,8 +110,9 @@ class BaselineClassifier(BaseEstimator, ClassifierMixin):
         # Convert to numeric if needed
         moca_scores = pd.to_numeric(moca_scores, errors='coerce')
         
-        # Predict: 1 if MOCA score <= scaled threshold (MCI), 0 otherwise
-        predictions = (moca_scores <= self.mci_thr_scaled_).astype(int)
+        # Predict: 1 if MOCA score < scaled threshold (MCI), 0 otherwise
+        # Subtract small epsilon so exact MOCA == MCI_THR is not misclassified due to float rounding
+        predictions = (moca_scores < self.mci_thr_scaled_ - 1e-9).astype(int)
         
         return predictions
     
@@ -160,7 +161,8 @@ class BaselineClassifier(BaseEstimator, ClassifierMixin):
         """
         return {
             'moca_col': self.moca_col,
-            'mci_thr': self.mci_thr
+            'mci_thr': self.mci_thr,
+            'scaled_threshold': self.scaled_threshold
         }
     
     def set_params(self, **params):
@@ -182,6 +184,8 @@ class BaselineClassifier(BaseEstimator, ClassifierMixin):
                 self.moca_col = value
             elif key == 'mci_thr':
                 self.mci_thr = value
+            elif key == 'scaled_threshold':
+                self.scaled_threshold = value
             else:
                 raise ValueError(f"Invalid parameter '{key}' for BaselineClassifier")
         

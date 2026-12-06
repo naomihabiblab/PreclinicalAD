@@ -6,7 +6,6 @@ import os
 import pandas as pd
 import numpy as np
 from sklearn.model_selection import train_test_split
-from sklearn.preprocessing import StandardScaler
 from sklearn.utils.class_weight import compute_class_weight
 from sklearn.metrics import confusion_matrix
 from sklearn.ensemble import RandomForestClassifier
@@ -18,15 +17,14 @@ import torch
 from config import MOCA_COL, MCI_THR, TAU_217
 from preprocessing import (
     remove_outliers, filter_data_for_classification, categorize_data,
-    filter_by_cognitive_status, calculate_scaled_moca_threshold
+    filter_by_cognitive_status, scale_features, calculate_scaled_moca_threshold
 )
-from model_training import compute_class_weights
+from model_training import compute_class_weights, fit_catboost_with_early_stopping
 from visualization import (
     plot_pred_proba_vs_ptau217, plot_model_comparison, plot_bootstrap_boxplots
 )
 from utils import evaluate_metrics
 from baseline_classifier import BaselineClassifier
-from ensemble import features_for_model
 
 import matplotlib.pyplot as plt
 
@@ -35,8 +33,7 @@ plt.rcParams['ps.fonttype'] = 42
 plt.rcParams['svg.fonttype'] = 'none'
 
 
-def create_bootstrap_models(best_params, run_seed, class_weights, moca_threshold_scaled,
-                              use_gpu, use_tabfm=True, use_tabfm_ensemble=False):
+def create_bootstrap_models(best_params, run_seed, class_weights, moca_threshold_scaled, use_gpu):
     """Create model instances for bootstrap evaluation.
     
     Parameters:
@@ -50,11 +47,7 @@ def create_bootstrap_models(best_params, run_seed, class_weights, moca_threshold
     moca_threshold_scaled : float
         Scaled MOCA threshold for BaselineClassifier
     use_gpu : bool
-        Whether to use GPU for TabPFN/TabFM
-    use_tabfm : bool
-        Whether to include TabFM
-    use_tabfm_ensemble : bool
-        Whether to use TabFM ensemble preset
+        Whether to use GPU for TabPFN
         
     Returns:
     --------
@@ -62,21 +55,20 @@ def create_bootstrap_models(best_params, run_seed, class_weights, moca_threshold
         List of (model_name, model) tuples
     """
     best_rf_params = best_params['RandomForest']
-    best_cb_default_params = best_params.get('CatBoost_Default', {})
+    best_cb_f1_params = best_params.get('CatBoost_F1', {})
     
     models = [
         ("RandomForest", RandomForestClassifier(
             random_state=run_seed, **best_rf_params, bootstrap=True,
             class_weight='balanced', n_jobs=-1
         )),
-        ("CatBoost_Default", CatBoostClassifier(
+        ("CatBoost_F1", CatBoostClassifier(
             random_state=run_seed,
-            **best_cb_default_params,
+            **best_cb_f1_params,
             verbose=0,
             thread_count=-1,
             eval_metric='F1',
             class_weights=class_weights,
-            early_stopping_rounds=15,
             allow_writing_files=False,
             task_type='CPU',
         )),
@@ -91,24 +83,12 @@ def create_bootstrap_models(best_params, run_seed, class_weights, moca_threshold
             balance_probabilities=True,
             random_state=run_seed,
         )),
-    ]
-    if use_tabfm:
-        from tabfm_model import create_tabfm_classifier
-        models.append((
-            "TabFM",
-            create_tabfm_classifier(
-                use_gpu=use_gpu,
-                use_ensemble_preset=use_tabfm_ensemble,
-                random_state=run_seed,
-            ),
-        ))
-    models.append(
         ("Baseline", BaselineClassifier(
             moca_col=MOCA_COL,
             mci_thr=MCI_THR,
             scaled_threshold=moca_threshold_scaled
         )),
-    )
+    ]
     return models
 
 
@@ -121,7 +101,7 @@ def run_bootstrap_evaluation(args, best_params, n_bootstrap=20, test_size=0.2):
         Command line arguments
     best_params : dict
         Best hyperparameters for each model
-    n_bootstrap : int, default=10
+    n_bootstrap : int, default=20
         Number of bootstrap runs
     """
     print("Loading data...")
@@ -139,6 +119,8 @@ def run_bootstrap_evaluation(args, best_params, n_bootstrap=20, test_size=0.2):
     all_results = []
     output_dir = args.output_dir
     os.makedirs(output_dir, exist_ok=True)
+    bootstrap_proba_dir = os.path.join(output_dir, 'bootstrap_pred_proba')
+    os.makedirs(bootstrap_proba_dir, exist_ok=True)
 
     for run_seed in range(n_bootstrap):
         print(f"\n=== Bootstrap Run {run_seed+1}/{n_bootstrap} ===")
@@ -146,41 +128,36 @@ def run_bootstrap_evaluation(args, best_params, n_bootstrap=20, test_size=0.2):
             X_full, y_full, test_size=test_size, random_state=run_seed, stratify=y_full
         )
 
-        # Scale features
-        scaler_full = StandardScaler()
-        X_train_full_norm = scaler_full.fit_transform(X_train_full)
-        X_test_full_norm = scaler_full.transform(X_test)
-        X_train_full_norm = pd.DataFrame(
-            X_train_full_norm, columns=X_train_full.columns, index=X_train_full.index
-        )
-        X_test_full_norm = pd.DataFrame(
-            X_test_full_norm, columns=X_test.columns, index=X_test.index
+        # Scale features consistently with main pipeline (MinMaxScaler(-1, 1))
+        X_train_full_norm, X_test_full_norm, scaler_full = scale_features(
+            X_train_full, X_test=X_test, return_scaler=True
         )
 
-        # Calculate scaled threshold for BaselineClassifier
-        moca_threshold_scaled_bootstrap = calculate_scaled_moca_threshold(X_train_full)
+        # Calculate scaled threshold for BaselineClassifier using the fitted scaler
+        moca_threshold_scaled_bootstrap = calculate_scaled_moca_threshold(
+            X_train_full, scaler=scaler_full
+        )
         class_weights = compute_class_weights(y_train_full)
 
         # Create models
         models = create_bootstrap_models(
             best_params, run_seed, class_weights,
-            moca_threshold_scaled_bootstrap, args.use_gpu,
-            use_tabfm=not getattr(args, 'skip_tabfm', False),
-            use_tabfm_ensemble=getattr(args, 'tabfm_ensemble', False),
+            moca_threshold_scaled_bootstrap, args.use_gpu
         )
         
         y_test_ptau217 = df.loc[X_test.index, TAU_217]
         
         for model_name, model in models:
-            X_train_model = features_for_model(model_name, X_train_full_norm, X_train_full)
-            X_test_model = features_for_model(model_name, X_test_full_norm, X_test)
-            model.fit(X_train_model, np.array(y_train_full).flatten())
+            if isinstance(model, CatBoostClassifier):
+                fit_catboost_with_early_stopping(model, X_train_full_norm, y_train_full)
+            else:
+                model.fit(X_train_full_norm, np.array(y_train_full).flatten())
             
             train_metrics = evaluate_metrics(
-                model, X_train_model, y_train_full, test=False
+                model, X_train_full_norm, y_train_full, test=False
             )
             test_metrics = evaluate_metrics(
-                model, X_test_model, y_test, test=True
+                model, X_test_full_norm, y_test, test=True
             )
 
             all_results.append({
@@ -198,10 +175,11 @@ def run_bootstrap_evaluation(args, best_params, n_bootstrap=20, test_size=0.2):
             
             plot_pred_proba_vs_ptau217(
                 model,
-                features_for_model(model_name, X_test_full_norm, X_test),
+                X_test_full_norm,
                 y_test_ptau217,
                 model_name,
-                output_dir,
+                bootstrap_proba_dir,
+                file_prefix=f'seed{run_seed}_',
             )
     
     # Save results
@@ -244,7 +222,6 @@ def _plot_best_bootstrap_confusion_matrices(results_df, X_full, y_full, best_par
         Test set size
     """
     from sklearn.model_selection import train_test_split
-    from sklearn.preprocessing import StandardScaler
     from sklearn.metrics import confusion_matrix
     import seaborn as sns
     
@@ -264,18 +241,12 @@ def _plot_best_bootstrap_confusion_matrices(results_df, X_full, y_full, best_par
             X_full, y_full, test_size=test_size, random_state=best_run, stratify=y_full
         )
         
-        scaler = StandardScaler()
-        X_train_norm = scaler.fit_transform(X_train)
-        X_test_norm = scaler.transform(X_test)
-        X_train_norm = pd.DataFrame(
-            X_train_norm, columns=X_train.columns, index=X_train.index
-        )
-        X_test_norm = pd.DataFrame(
-            X_test_norm, columns=X_test.columns, index=X_test.index
+        X_train_norm, X_test_norm, scaler = scale_features(
+            X_train, X_test=X_test, return_scaler=True
         )
         
         class_weights = compute_class_weights(y_train)
-        moca_threshold_scaled = calculate_scaled_moca_threshold(X_train)
+        moca_threshold_scaled = calculate_scaled_moca_threshold(X_train, scaler=scaler)
         
         # Create and train model
         if model_name == 'RandomForest':
@@ -283,15 +254,14 @@ def _plot_best_bootstrap_confusion_matrices(results_df, X_full, y_full, best_par
                 random_state=best_run, **best_params['RandomForest'],
                 bootstrap=True, class_weight='balanced', n_jobs=-1
             )
-        elif model_name == 'CatBoost_Default':
+        elif model_name == 'CatBoost_F1':
             model = CatBoostClassifier(
                 random_state=best_run,
-                **best_params.get('CatBoost_Default', {}),
+                **best_params.get('CatBoost_F1', {}),
                 verbose=0,
                 thread_count=-1,
                 eval_metric='F1',
                 class_weights=class_weights,
-                early_stopping_rounds=15,
                 allow_writing_files=False,
                 task_type='CPU',
             )
@@ -308,13 +278,6 @@ def _plot_best_bootstrap_confusion_matrices(results_df, X_full, y_full, best_par
                 balance_probabilities=True,
                 random_state=best_run,
             )
-        elif model_name == 'TabFM':
-            from tabfm_model import create_tabfm_classifier
-            model = create_tabfm_classifier(
-                use_gpu=args.use_gpu,
-                use_ensemble_preset=getattr(args, 'tabfm_ensemble', False),
-                random_state=best_run,
-            )
         elif model_name == 'Baseline':
             model = BaselineClassifier(
                 moca_col=MOCA_COL,
@@ -324,11 +287,12 @@ def _plot_best_bootstrap_confusion_matrices(results_df, X_full, y_full, best_par
         else:
             continue
         
-        X_train_model = features_for_model(model_name, X_train_norm, X_train)
-        X_test_model = features_for_model(model_name, X_test_norm, X_test)
-        model.fit(X_train_model, np.array(y_train).flatten())
-        y_train_pred = model.predict(X_train_model)
-        y_test_pred = model.predict(X_test_model)
+        if isinstance(model, CatBoostClassifier):
+            fit_catboost_with_early_stopping(model, X_train_norm, y_train)
+        else:
+            model.fit(X_train_norm, np.array(y_train).flatten())
+        y_train_pred = model.predict(X_train_norm)
+        y_test_pred = model.predict(X_test_norm)
         
         # Plot raw confusion matrices
         fig = plot_model_comparison(
