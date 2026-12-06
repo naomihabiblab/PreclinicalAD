@@ -52,7 +52,7 @@ def filter_data_for_classification(data):
         print(f"Warning: the following features are missing from input data and will be ignored: {missing_features}")
 
     df = data[available_features].dropna(axis=0)
-    df['MCI'] = (data[MOCA_COL] <= MCI_THR).astype(int)
+    df['MCI'] = (data[MOCA_COL] < MCI_THR).astype(int)
     result_vector = data[data.index.isin(df.index)][TAU_217]
     return df, result_vector
 
@@ -104,7 +104,7 @@ def filter_by_cognitive_status(df, mci_only=False, nci_only=False):
 
 
 def scale_features(X_train, X_val=None, X_test=None, return_scaler=False):
-    """Scale features using StandardScaler.
+    """Scale features using MinMaxScaler(feature_range=(-1, 1)).
     
     Parameters:
     -----------
@@ -157,21 +157,33 @@ def scale_features(X_train, X_val=None, X_test=None, return_scaler=False):
     return tuple(result) if len(result) > 1 else result[0]
 
 
-def calculate_scaled_moca_threshold(X_train):
+def calculate_scaled_moca_threshold(X_train, scaler=None):
     """Calculate scaled MOCA threshold for BaselineClassifier.
     
     Parameters:
     -----------
     X_train : pd.DataFrame
         Training features (before scaling)
+    scaler : sklearn scaler, optional
+        Fitted scaler from scale_features(). If provided, transforms MCI_THR
+        using the exact fitted scaler so threshold and features always match.
+        If None, falls back to MinMaxScaler(feature_range=(-1, 1)) formula.
         
     Returns:
     --------
     float
         Scaled MOCA threshold
     """
-    moca_mean = X_train[MOCA_COL].mean()
-    moca_std = X_train[MOCA_COL].std()
-    moca_threshold_scaled = (MCI_THR - moca_mean) / moca_std
-    return moca_threshold_scaled
+    if scaler is not None:
+        moca_idx = X_train.columns.get_loc(MOCA_COL)
+        dummy = np.zeros((1, X_train.shape[1]), dtype=float)
+        dummy[0, moca_idx] = MCI_THR
+        return float(scaler.transform(dummy)[0, moca_idx])
+
+    moca_min = X_train[MOCA_COL].min()
+    moca_max = X_train[MOCA_COL].max()
+    if moca_max == moca_min:
+        return 0.0
+    moca_threshold_scaled = 2.0 * (MCI_THR - moca_min) / (moca_max - moca_min) - 1.0
+    return float(moca_threshold_scaled)
 

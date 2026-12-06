@@ -178,7 +178,8 @@ def plot_model_comparison(models_results, X_train_norm, X_test_norm, y_train, y_
     return fig
 
 
-def plot_pred_proba_vs_ptau217(model, X_test_norm, y_test_ptau217, model_name, output_dir):
+def plot_pred_proba_vs_ptau217(model, X_test_norm, y_test_ptau217, model_name, output_dir,
+                               file_prefix=""):
     """Plot predicted probability vs. continuous p-tau217 values.
     
     Parameters:
@@ -193,6 +194,8 @@ def plot_pred_proba_vs_ptau217(model, X_test_norm, y_test_ptau217, model_name, o
         Name of the model
     output_dir : str
         Directory to save the plot
+    file_prefix : str, default=""
+        Optional filename prefix (e.g., for bootstrap runs) to avoid overwriting
     """
     if hasattr(model, 'predict_proba'):
         y_pred_proba = model.predict_proba(X_test_norm)[:, 1]
@@ -226,7 +229,7 @@ def plot_pred_proba_vs_ptau217(model, X_test_norm, y_test_ptau217, model_name, o
                      bbox=dict(boxstyle='round,pad=0.3', fc='white', ec='gray', alpha=0.7))
         plt.legend()
         plt.tight_layout()
-        plt.savefig(os.path.join(output_dir, f'{model_name}_pred_proba_vs_ptau217.pdf'), 
+        plt.savefig(os.path.join(output_dir, f'{file_prefix}{model_name}_pred_proba_vs_ptau217.pdf'), 
                    format='pdf', dpi=300, bbox_inches='tight')
         plt.close()
     else:

@@ -29,11 +29,11 @@ DEFAULT_BAD_COLOR = '#fbb4ae'   # red  — high p-tau217 (class 1)
 DEFAULT_GOOD_COLOR = '#b4cde3'  # blue — low p-tau217  (class 0)
 
 DEFAULT_SAVED_MODELS_DIR = (
-    '/ems/elsc-labs/habib-n/yuval.rom/BCG/modeling/biomarker_prediction/'
+    '/ems/elsc-labs/habib-n/yuval.rom/BCG/modeling/tau/tau_217/'
     'biomarker_prediction/figures/classification'
 )
 DEFAULT_OUTPUT_DIR = (
-    '/ems/elsc-labs/habib-n/yuval.rom/BCG/modeling/biomarker_prediction/'
+    '/ems/elsc-labs/habib-n/yuval.rom/BCG/modeling/tau/tau_217/'
     'biomarker_prediction/figures/classification/explainability/LogisticRegression'
 )
 
@@ -42,8 +42,8 @@ def _mci_nci_suffix(mci: bool, nci: bool) -> str:
     return f'MCI={mci}_NCI={nci}'
 
 
-def load_model_and_clinical_data(saved_models_dir, model_name, mci=False, nci=False):
-    """Load LogisticRegression model and clinical_data with feature names."""
+def load_model_and_metadata(saved_models_dir, model_name, mci=False, nci=False):
+    """Load LogisticRegression model and metadata with feature names."""
     suffix = _mci_nci_suffix(mci, nci)
     model_path = os.path.join(saved_models_dir, 'saved_models', f'{model_name}_{suffix}.pkl')
     if not os.path.exists(model_path):
@@ -55,19 +55,19 @@ def load_model_and_clinical_data(saved_models_dir, model_name, mci=False, nci=Fa
     if not isinstance(model, LogisticRegression):
         raise TypeError(f'Expected LogisticRegression, got {type(model).__name__}')
 
-    clinical_data_path = os.path.join(
-        saved_models_dir, 'saved_models', f'individual_models_clinical_data_{suffix}.pkl'
+    metadata_path = os.path.join(
+        saved_models_dir, 'saved_models', f'individual_models_metadata_{suffix}.pkl'
     )
-    if not os.path.exists(clinical_data_path):
-        raise FileNotFoundError(f'Clinical_data not found: {clinical_data_path}')
+    if not os.path.exists(metadata_path):
+        raise FileNotFoundError(f'Metadata not found: {metadata_path}')
 
-    with open(clinical_data_path, 'rb') as f:
-        clinical_data = pickle.load(f)
+    with open(metadata_path, 'rb') as f:
+        metadata = pickle.load(f)
 
-    if 'feature_names' not in clinical_data:
-        raise KeyError(f"'feature_names' missing from clinical_data: {clinical_data_path}")
+    if 'feature_names' not in metadata:
+        raise KeyError(f"'feature_names' missing from metadata: {metadata_path}")
 
-    feature_names = list(clinical_data['feature_names'])
+    feature_names = list(metadata['feature_names'])
     coef = model.coef_.ravel()
     if len(feature_names) != len(coef):
         raise ValueError(
@@ -107,7 +107,7 @@ def plot_abs_importance(importance_df_top, output_dir, n_plot):
         palette='viridis',
         rasterized=False,
     )
-    plt.xlabel('|Coefficient| (standardized features)')
+    plt.xlabel('|Coefficient| (MinMax-scaled features)')
     plt.ylabel('Feature')
     plt.title(
         'Feature Importance Based on |Logistic Regression Coefficient| (top %d)\n'
@@ -135,7 +135,7 @@ def plot_signed_coefficients(importance_df_top, output_dir, n_plot):
         rasterized=False,
     )
     ax.axvline(x=0, color='gray', linestyle='--', alpha=0.5, rasterized=False)
-    plt.xlabel('Coefficient (standardized features)')
+    plt.xlabel('Coefficient (MinMax-scaled features)')
     plt.ylabel('Feature')
     plt.title(
         'Logistic Regression Coefficients (top %d by |coef|)\n'
@@ -157,7 +157,7 @@ def run(args):
     print('LOGISTIC REGRESSION COEFFICIENT EXPLAINABILITY')
     print('=' * 80)
 
-    model, feature_names, coef = load_model_and_clinical_data(
+    model, feature_names, coef = load_model_and_metadata(
         args.saved_models_dir, args.model_name, mci=args.mci, nci=args.nci
     )
     print(f'  Loaded model with {len(feature_names)} features')

@@ -12,7 +12,7 @@ Alzheimer's disease (AD) pathology accumulates years before overt cognitive impa
 
 - `biomarkers/` — exploratory analyses of p-tau217, GFAP, NfL, and APOE, including biomarker thresholds and feature distributions.
 - `clinical_data/` — cohort summaries, cognitive and behavioral analyses, APOE analyses, and reusable statistical-analysis scripts for biomarker/trait associations.
-- `biomarker_prediction/` — preprocessing, model training, hyperparameter optimization, bootstrap evaluation, ensemble methods, visualization, and explainability for p-tau217 classification.
+- `biomarker_prediction/` — preprocessing, model training, hyperparameter optimization, bootstrap evaluation, visualization, and explainability for p-tau217 classification.
 
 ## Environment
 

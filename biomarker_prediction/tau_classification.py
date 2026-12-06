@@ -39,14 +39,6 @@ from model_training import train_and_evaluate_model, compute_class_weights
 from bootstrap_evaluation import run_bootstrap_evaluation
 from utils import evaluate_metrics
 from baseline_classifier import BaselineClassifier
-from ensemble import (
-    create_ensemble_models,
-    features_for_model,
-    plot_ensemble_comparison,
-    plot_ensemble_confusion_matrices,
-    save_ensemble_results,
-    save_ensemble_models
-)
 
 warnings.filterwarnings('ignore')
 np.random.seed(RANDOM_STATE)
@@ -57,7 +49,7 @@ plt.rcParams['svg.fonttype'] = 'none'
 
 
 def initialize_cuda(use_gpu):
-    """Initialize CUDA for TabPFN/TabFM if GPU is requested.
+    """Initialize CUDA for TabPFN if GPU is requested.
     
     Parameters:
     -----------
@@ -76,8 +68,7 @@ def initialize_cuda(use_gpu):
 
 
 def create_models(best_rf_params, best_cb_params_f1, best_cb_params_ber,
-                  class_weights_combined, moca_threshold_scaled, use_gpu,
-                  use_tabfm=True, use_tabfm_ensemble=False):
+                  class_weights_combined, moca_threshold_scaled, use_gpu):
     """Create model instances with optimized parameters.
     
     Parameters:
@@ -93,11 +84,7 @@ def create_models(best_rf_params, best_cb_params_f1, best_cb_params_ber,
     moca_threshold_scaled : float
         Scaled MOCA threshold for BaselineClassifier
     use_gpu : bool
-        Whether to use GPU for TabPFN/TabFM
-    use_tabfm : bool
-        Whether to include TabFM in the model list
-    use_tabfm_ensemble : bool
-        Whether to use TabFM's stronger ensemble preset
+        Whether to use GPU for TabPFN
         
     Returns:
     --------
@@ -137,37 +124,17 @@ def create_models(best_rf_params, best_cb_params_f1, best_cb_params_ber,
             class_weights=class_weights_combined,
             task_type='CPU'
         )),
-        ("CatBoost_Default", CatBoostClassifier(
-            random_state=RANDOM_STATE,
-            verbose=0,
-            thread_count=-1,
-            eval_metric='F1',
-            class_weights=class_weights_combined,
-            task_type='CPU'
-        )),
         ("TabPFN", TabPFNClassifier(
             device='cuda' if (use_gpu and torch.cuda.is_available()) else 'cpu',
             balance_probabilities=True,
             random_state=RANDOM_STATE,
         )),
-    ]
-    if use_tabfm:
-        from tabfm_model import create_tabfm_classifier
-        models.append((
-            "TabFM",
-            create_tabfm_classifier(
-                use_gpu=use_gpu,
-                use_ensemble_preset=use_tabfm_ensemble,
-                random_state=RANDOM_STATE,
-            ),
-        ))
-    models.append(
         ("Baseline", BaselineClassifier(
             moca_col=MOCA_COL,
             mci_thr=MCI_THR,
             scaled_threshold=moca_threshold_scaled
         )),
-    )
+    ]
     return models
 
 
@@ -222,7 +189,7 @@ def save_model_results(best_results, best_rf_params, best_cb_params_f1, best_cb_
         Combined training targets
     y_test : pd.DataFrame
         Test targets
-    scaler : StandardScaler
+    scaler : MinMaxScaler
         Fitted scaler
     output_dir : str
         Output directory
@@ -298,9 +265,9 @@ def save_model_results(best_results, best_rf_params, best_cb_params_f1, best_cb_
         pickle.dump(scaler, f)
     print(f"Saved scaler to: {scaler_path}")
     
-    # Save model clinical_data (best parameters, etc.)
-    clinical_data_path = os.path.join(models_dir, f'individual_models_clinical_data_MCI={args.mci}_NCI={args.nci}.pkl')
-    individual_clinical_data = {
+    # Save model metadata (best parameters, etc.)
+    metadata_path = os.path.join(models_dir, f'individual_models_metadata_MCI={args.mci}_NCI={args.nci}.pkl')
+    individual_metadata = {
         'best_rf_params': best_rf_params,
         'best_cb_params_f1': best_cb_params_f1,
         'best_cb_params_ber': best_cb_params_ber,
@@ -309,9 +276,9 @@ def save_model_results(best_results, best_rf_params, best_cb_params_f1, best_cb_
                          for result_tuple in best_results},
         'feature_names': list(X_train_combined.columns),
     }
-    with open(clinical_data_path, 'wb') as f:
-        pickle.dump(individual_clinical_data, f)
-    print(f"Saved model clinical_data to: {clinical_data_path}")
+    with open(metadata_path, 'wb') as f:
+        pickle.dump(individual_metadata, f)
+    print(f"Saved model metadata to: {metadata_path}")
 
 
 def save_top_model_predictions(best_results, X_test_norm, y_test, df, output_dir, args):
@@ -383,40 +350,6 @@ def save_top_model_predictions(best_results, X_test_norm, y_test, df, output_dir
     print(f"Predictions shape: {predictions_df.shape}")
 
 
-def print_ensemble_summary(best_results, ensemble_results):
-    """Print ensemble model summary statistics.
-    
-    Parameters:
-    -----------
-    best_results : list
-        List of model result tuples
-    ensemble_results : dict
-        Ensemble results dictionary
-    """
-    print("\n" + "="*80)
-    print("ENSEMBLE MODEL SUMMARY")
-    print("="*80)
-    individual_f1 = []
-    individual_test_auc = []
-    for result_tuple in best_results:
-        if len(result_tuple) == 6:
-            _, _, _, _, _, test_metrics = result_tuple
-        else:
-            _, _, _, _, test_metrics = result_tuple[:5]
-        individual_f1.append(test_metrics[3])
-        if test_metrics[4] is not None:
-            individual_test_auc.append(test_metrics[4])
-    print(f"Best Individual Model F1: {max(individual_f1):.4f}")
-    print(f"Average Individual Model F1: {np.mean(individual_f1):.4f}")
-    if individual_test_auc:
-        print(f"Best Individual Model Test AUC: {max(individual_test_auc):.4f}")
-        print(f"Average Individual Model Test AUC: {np.mean(individual_test_auc):.4f}")
-    print(f"Majority Vote Ensemble F1: {ensemble_results['majority_metrics'][3]:.4f}")
-    print(f"Weighted Vote Ensemble F1: {ensemble_results['weighted_metrics'][3]:.4f}")
-    print(f"Ensemble Improvement (Majority): {ensemble_results['majority_metrics'][3] - np.mean(individual_f1):.4f}")
-    print(f"Ensemble Improvement (Weighted): {ensemble_results['weighted_metrics'][3] - np.mean(individual_f1):.4f}")
-
-
 def main(args):
     """Main pipeline for tau-217 classification.
     
@@ -425,6 +358,9 @@ def main(args):
     args : argparse.Namespace
         Command line arguments
     """
+    use_gpu = args.use_gpu and not args.no_gpu
+    args.use_gpu = use_gpu
+
     # Load and preprocess data
     print("Loading data...")
     df = pd.read_csv(args.data_path, index_col='ID')
@@ -461,8 +397,8 @@ def main(args):
         X_train, X_val, X_test, return_scaler=True
     )
     
-    # Calculate scaled threshold for BaselineClassifier
-    moca_threshold_scaled = calculate_scaled_moca_threshold(X_train)
+    # Calculate scaled threshold for BaselineClassifier using the fitted scaler
+    moca_threshold_scaled = calculate_scaled_moca_threshold(X_train, scaler=scaler)
     print(f"Original MOCA threshold: {MCI_THR}")
     print(f"Calculated scaled threshold: {moca_threshold_scaled:.4f}")
 
@@ -471,7 +407,6 @@ def main(args):
 
     # Combine training and validation sets for final model training
     X_train_combined = pd.concat([X_train_norm, X_val_norm], ignore_index=True)
-    X_train_combined_raw = pd.concat([X_train, X_val], ignore_index=True)
     y_train_combined = pd.concat([y_train, y_val], ignore_index=True)
     
     # Save data splits
@@ -488,34 +423,30 @@ def main(args):
     print(f"Best RandomForest params: {best_rf_params}, Best Validation F1: {best_rf_f1:.4f}")
 
     best_cb_params_f1, best_cb_f1 = optimize_catboost(
-        X_train_norm, y_train, X_val_norm, y_val, class_weights, args.use_gpu, n_trials=N_TRIALS
+        X_train_norm, y_train, X_val_norm, y_val, class_weights, use_gpu,
+        n_trials=N_TRIALS, eval_metric='F1'
     )
     print(f"Best CatBoost params (F1): {best_cb_params_f1}, Best Validation F1: {best_cb_f1:.4f}")
 
-    best_cb_params_ber = best_cb_params_f1
-    print(f"Using F1-optimized params for CatBoost (BER) as well.")
+    best_cb_params_ber, best_cb_ber = optimize_catboost(
+        X_train_norm, y_train, X_val_norm, y_val, class_weights, use_gpu,
+        n_trials=N_TRIALS, eval_metric='BalancedAccuracy'
+    )
+    print(f"Best CatBoost params (BER): {best_cb_params_ber}, Best Validation Balanced Accuracy: {best_cb_ber:.4f}")
 
     # Initialize CUDA
-    initialize_cuda(args.use_gpu)
+    initialize_cuda(use_gpu)
 
     # Create and train models
     models = create_models(
         best_rf_params, best_cb_params_f1, best_cb_params_ber,
-        class_weights_combined, moca_threshold_scaled, args.use_gpu,
-        use_tabfm=not args.skip_tabfm,
-        use_tabfm_ensemble=args.tabfm_ensemble,
+        class_weights_combined, moca_threshold_scaled, use_gpu
     )
 
     best_results = []
     for model_name, model in models:
-        X_train_model = features_for_model(
-            model_name, X_train_combined, X_train_combined_raw
-        )
-        X_test_model = features_for_model(model_name, X_test_norm, X_test)
         m, y_train_pred, y_test_pred, train_metrics, test_metrics = train_and_evaluate_model(
-            model, X_train_model, X_test_model, y_train_combined, y_test,
-            use_gpu=args.use_gpu,
-            use_tabfm_ensemble=args.tabfm_ensemble,
+            model, X_train_combined, X_test_norm, y_train_combined, y_test
         )
         f1 = metrics.f1_score(y_test, y_test_pred)
         print(f"F1 for {model_name}: {f1:.4f}")
@@ -541,28 +472,24 @@ def main(args):
             train_metrics = None
         
         model_name_full = f'{model_name}_MCI={args.mci}_NCI={args.nci}'
-        X_train_model = features_for_model(
-            model_name, X_train_combined, X_train_combined_raw
-        )
-        X_test_model = features_for_model(model_name, X_test_norm, X_test)
         
         # Plot raw and normalized confusion matrices (recall and precision)
-        plot_confusion_matrix(model, X_train_model, y_train_combined,
+        plot_confusion_matrix(model, X_train_combined, y_train_combined,
                              output_dir=output_dir, model_name=model_name_full,
                              test=False, y_pred=y_train_pred, normalized=False)
-        plot_confusion_matrix(model, X_test_model, y_test,
+        plot_confusion_matrix(model, X_test_norm, y_test,
                              output_dir=output_dir, model_name=model_name_full,
                              test=True, y_pred=y_test_pred, normalized=False)
-        plot_confusion_matrix(model, X_train_model, y_train_combined,
+        plot_confusion_matrix(model, X_train_combined, y_train_combined,
                              output_dir=output_dir, model_name=model_name_full,
                              test=False, y_pred=y_train_pred, normalized=True)
-        plot_confusion_matrix(model, X_test_model, y_test,
+        plot_confusion_matrix(model, X_test_norm, y_test,
                              output_dir=output_dir, model_name=model_name_full,
                              test=True, y_pred=y_test_pred, normalized=True)
-        plot_confusion_matrix(model, X_train_model, y_train_combined,
+        plot_confusion_matrix(model, X_train_combined, y_train_combined,
                              output_dir=output_dir, model_name=model_name_full,
                              test=False, y_pred=y_train_pred, normalized='column')
-        plot_confusion_matrix(model, X_test_model, y_test,
+        plot_confusion_matrix(model, X_test_norm, y_test,
                              output_dir=output_dir, model_name=model_name_full,
                              test=True, y_pred=y_test_pred, normalized='column')
         
@@ -583,7 +510,7 @@ def main(args):
             model_name, model, _, _, _ = result_tuple[:5]
         plot_pred_proba_vs_ptau217(
             model,
-            features_for_model(model_name, X_test_norm, X_test),
+            X_test_norm,
             y_test_ptau217,
             model_name,
             output_dir,
@@ -601,22 +528,6 @@ def main(args):
     print("="*80)
     save_top_model_predictions(best_results, X_test_norm, y_test, df, output_dir, args)
 
-    # Create and evaluate ensemble models
-    print("\n" + "="*80)
-    print("CREATING ENSEMBLE MODELS")
-    print("="*80)
-    
-    ensemble_results = create_ensemble_models(
-        best_results, X_test_norm, y_test, X_test_raw=X_test
-    )
-    plot_ensemble_comparison(ensemble_results, best_results, X_test_norm, y_test, output_dir)
-    plot_ensemble_confusion_matrices(ensemble_results, y_test, output_dir, args)
-    save_ensemble_results(ensemble_results, best_results, output_dir, args)
-    save_ensemble_models(ensemble_results, output_dir, args)
-    
-    # Print ensemble summary
-    print_ensemble_summary(best_results, ensemble_results)
-
     # Run bootstrap evaluation
     best_params = {
         'RandomForest': best_rf_params,
@@ -629,22 +540,20 @@ def main(args):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description='Train tau-217 classification models')
     parser.add_argument('--data_path', type=str,
-                        default='/ems/elsc-labs/habib-n/yuval.rom/BCG/clinical_data/Data/model_preprocessed_data.csv',
-                        # default='/ems/elsc-labs/habib-n/yuval.rom/BCG/clinical_data/Data/model_preprocessed_data_new_old.csv',
+                        default='/ems/elsc-labs/habib-n/yuval.rom/BCG/metadata/Data/model_preprocessed_data.csv',
+                        # default='/ems/elsc-labs/habib-n/yuval.rom/BCG/metadata/Data/model_preprocessed_data_new_old.csv',
                         help='Path to the input data CSV file')
     parser.add_argument('--output_dir', type=str,
-                        default="/ems/elsc-labs/habib-n/yuval.rom/BCG/modeling/biomarker_prediction/figures/classification",
+                        default="/ems/elsc-labs/habib-n/yuval.rom/BCG/modeling/tau/tau_217/biomarker_prediction/figures/classification",
                         help='Directory to save output plots (required)')
     parser.add_argument('--mci', action='store_true', default=False,
                         help='keep mci in the data')
     parser.add_argument('--nci', action='store_true', default=False,
                         help='keep non-cognitive inclined in the data')
     parser.add_argument('--use_gpu', action='store_true', default=True,
-                        help='Use GPU for TabPFN/TabFM if available')
-    parser.add_argument('--skip_tabfm', action='store_true', default=False,
-                        help='Skip TabFM (useful if tabfm is not installed)')
-    parser.add_argument('--tabfm_ensemble', action='store_true', default=False,
-                        help='Use TabFM ensemble preset (slower, often better)')
+                        help='Use GPU for TabPFN if available')
+    parser.add_argument('--no_gpu', action='store_true', default=False,
+                        help='Disable GPU and force CPU for TabPFN')
     parser.add_argument('--n_bootstrap', type=int, default=5,
                         help='Number of bootstrap runs (default: 5)')
     args = parser.parse_args()
